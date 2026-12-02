@@ -10,12 +10,12 @@ const {harness}=require('./helpers/online-harness.cjs');
  let r=await h.action('DELETE',a,'deleteClub',{confirmName:'wrong'});assert.equal(r.status,400);assert.equal(actor.world.managers.length,3);
  await h.action('DELETE',b,'ready',{ready:true});await h.action('DELETE',c,'ready',{ready:true});
  r=await h.action('DELETE',a,'deleteClub',{confirmName:'Delete United'});assert.equal(r.status,200,JSON.stringify(r.data));assert.equal(r.data.deleted,true);assert.notEqual(r.data.replacement,'Delete United');assert.equal(actor.world.managers.length,2);assert.ok(!actor.world.careers[ma.id]);assert.ok(!actor.world.managers.some(m=>m.id===ma.id));assert.equal(Object.values(actor.world.leagues).flat().length,60);assert.equal(actor.world.leagues[3].length,20);const keptClub=actor.world.leagues[3].find(c=>c.id===clubId);assert.deepEqual({p:keptClub.p,pts:keptClub.pts,gf:keptClub.gf,ga:keptClub.ga},originalRecord);
- assert.equal((await h.api('DELETE','state',a)).status,401);assert.equal((await h.api('DELETE','action',a,{action:'deleteClub',args:{confirmName:'Delete United'},season:1,round:0})).status,401);
+ assert.equal((await h.api('DELETE','state',a)).status,403);assert.equal((await h.api('DELETE','action',a,{action:'deleteClub',args:{confirmName:'Delete United'},season:1,round:0})).status,403);
  assert.equal(actor.world.directOffers[0].status,'cancelled');assert.equal(h.market().data.listings[owned.id].status,'retired');assert.ok(['available','withdrawn'].includes(h.market().data.listings[target.id].status));assert.equal(h.market().data.listings[target.id].high,null);
  const replay=await h.market().fetch(new Request('https://market.internal/bid',{method:'POST',body:JSON.stringify(bid)}));assert.equal(replay.status,410);
  // Removing the last unready manager does not strand everyone else on the matchday.
  assert.ok(actor.world.round===1||actor.world.deadline===h.clock.now);if(actor.world.round===0)await actor.alarm();assert.equal(actor.world.round,1);await h.flush();assert.equal(h.market().data.outbox.length,0);
- await h.restartMarket();await h.restartWorld('DELETE');assert.equal((await h.api('DELETE','state',a)).status,401);assert.equal((await h.state('DELETE',b)).world.managerCount,2);
+ await h.restartMarket();await h.restartWorld('DELETE');assert.equal((await h.api('DELETE','state',a)).status,403);assert.equal((await h.state('DELETE',b)).world.managerCount,2);
  const replacementKey=await h.join('DELETE','Fresh United'),replacement=await h.state('DELETE',replacementKey);assert.equal(replacement.state.squad.length,18);assert.equal(replacement.world.autoReady.enabled,false);assert.notEqual(replacementKey,a);
  // An unavailable market does not prevent local deletion; persistent cleanup is retried.
  const retry=await harness(),key=await retry.join('CLEANUP','Cleanup FC'),other=await retry.join('CLEANUP','Staying FC'),w=retry.world('CLEANUP'),oldManager=w.world.managers[0],s=await retry.state('CLEANUP',key),p=s.state.market[0];
@@ -27,3 +27,4 @@ const {harness}=require('./helpers/online-harness.cjs');
  const guarded=await harness(),g=await guarded.join('GUARDED','Guard FC'),gw=guarded.world('GUARDED');gw.world.pendingOwnership=[{dealId:'wait',playerId:-1,world:'GUARDED',from:gw.world.managers[0].id,to:'other'}];await gw.persist();assert.equal((await guarded.action('GUARDED',g,'deleteClub',{confirmName:'Guard FC'})).status,409);
  console.log('PASS: exact-name deletion confirmation, immediate access revocation, career/offer/timer removal, bid cleanup, retired ownership, league continuity, restart recovery and replacement clubs.');
 })().catch(e=>{console.error(e);process.exit(1)});
+

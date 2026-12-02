@@ -31,7 +31,7 @@ const {harness}=require('./helpers/online-harness.cjs');
  solo.clock.now+=3600000;await actor.alarm();assert.equal(actor.world.round,38);
  r=await solo.action('SINGLE',key,'ready',{ready:true});assert.equal(r.data.state.season,2);assert.equal(r.data.state.round,0);assert.equal(r.data.world.autoReady.nextAt,solo.clock.now+300000);
  // Rendered controls allow a custom interval and stop through the authenticated API.
- const nodes={},snap=await solo.state('SINGLE',key),ctx={Math,Date,console,setTimeout:()=>0,clearTimeout(){},setInterval(){},localStorage:{setItem(){},removeItem(){}},onlineSnapshot:snap,onlineProfile:{code:'SINGLE',key},document:{querySelector(s){return nodes[s]??={innerHTML:'',textContent:'',value:'',className:'',open:false,showModal(){this.open=true},close(){this.open=false}};}}};ctx.window=ctx;
+ const nodes={},snap=await solo.state('SINGLE',key),ctx={Math,Date,console,setTimeout:()=>0,clearTimeout(){},setInterval(){},localStorage:{setItem(){},removeItem(){}},onlineSnapshot:snap,onlineProfile:{code:'SINGLE',key},document:{querySelector(s){return nodes[s]??={innerHTML:'',textContent:'',value:'',className:'',open:false,showModal(){this.open=true},close(){this.open=false}};}}};ctx.window=ctx;ctx.addEventListener??=()=>{};
  ctx.addEventListener=()=>{};ctx.fetch=async()=>({ok:true,json:async()=>({allowed:true})});
  const endpoints=[];ctx.onlineRequest=async(endpoint,body)=>{endpoints.push(endpoint);const x=await solo.api('SINGLE',endpoint,key,body);if(x.status>=400)throw Error(x.data.error);return x.data;};vm.createContext(ctx);vm.runInContext(fs.readFileSync('public/online-game.js','utf8'),ctx);
  await new Promise(resolve=>setTimeout(resolve,0));
@@ -55,3 +55,4 @@ const {harness}=require('./helpers/online-harness.cjs');
  assert.equal((await solo.api('SINGLE','auto-ready',null,{args:{enabled:false},season:2,round:0})).status,401);
  console.log('PASS: configurable offline auto-ready timers, multi-manager waiting, restart persistence, one match per interval, stop/unready, interval validation, lineup repair/pause, season-end pause/resume and UI controls.');
 })().catch(e=>{console.error(e);process.exit(1)});
+

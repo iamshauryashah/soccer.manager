@@ -6,13 +6,13 @@ Manage a named football club with friends on separate computers. The main page n
 
 1. Open the deployed game. Everyone should use the same **world code** (the default is `TOUCHLINE`). Use a different 4–20 character code to start another group.
 2. Enter a unique club name and choose **Create club / join world**. Each new manager takes an available computer-controlled League 3 club. Joining mid-season takes over that club’s current league record.
-3. Store your **manager key** privately. The game remembers it in this browser. On another computer, enter the world code and key and choose **Open my club**.
+3. Sign in through the shared login widget. Your club is saved to your permanent account ID. On another computer, use the same login to open your club; no manager key is created or required. Guests can play a local solo career, but cannot create or manage a shared club.
 4. Prepare your squad and click **Ready for matchday**. When all managers are ready, the server simulates that matchday once. Managers in the same league play each other home and away as scheduled.
 5. If somebody is away, the first ready manager starts a 24-hour deadline. At the deadline, unready clubs play automatically with their saved setup and an available lineup. A club unable to field eleven uninjured players forfeits 3–0; two such clubs draw 0–0.
 
 Ready managers can **Unready** to make changes before the round advances. At season end, ready up again to begin the next shared season. Standings, promotions, prizes, and sponsor expiry stay synchronized for everyone. A world can eventually contain up to 60 managed clubs; new managers require an available League 3 club (initially 20 slots).
 
-**Club & manager key** lets you rename your club, view your recovery key, or switch accounts. Club names are unique within a world. Share world codes, not manager keys: a key controls its club.
+**My club** lets you rename your club or return to your account’s clubs and worlds. Club names are unique within a world. Share world codes so friends can join; each account controls at most one club per world.
 
 ## What is shared
 
@@ -21,7 +21,7 @@ Ready managers can **Unready** to make changes before the round advances. At sea
 - One global transfer market across **all worlds**, with stronger-player pools for the higher leagues. Every listing represents one player: only one club anywhere can win and sign that player. Matchdays and seasons do not split the transfer pool.
 - Player-name history across the world, including sold players and expired listings. Catalog players use unique dotted middle initials and stable IDs to avoid collisions with generated club recruits.
 
-Each manager controls only their own squad, tactics, budget, sponsors and tickets. The browser sends individual actions; it cannot upload money, ratings, or match results. Private manager keys are not included in standings or other managers’ snapshots. The server stores hashes of the keys.
+Each manager controls only their own squad, tactics, budget, sponsors and tickets. The browser sends individual actions; it cannot upload money, ratings, or match results. Only a session verified by the common login service can access a club. Public identity headers and bearer keys cannot authorize play. Account IDs, emails and legacy key hashes are never included in standings or snapshots.
 
 ## Existing solo careers
 
@@ -54,7 +54,7 @@ Worlds persist in a SQLite-backed Durable Object per world code. A separate `TRA
 
 `public/solo.html` contains the base game rules. `scripts/build-engine.cjs` generates `src/engine.js`; `scripts/build-online.cjs` combines the UI with `scripts/online-actions.js` to generate `public/online-game.js` and `public/index.html`. Keep these generated files current through the build command.
 
-Tests cover all prior gameplay plus independent manager keys, club naming, concurrent purchases, action ownership, mirrored head-to-head scores, stale/repeated ready requests, durable reload, deadline recovery, a full shared season, synchronized promotion, and named-club UI initialization.
+Tests cover all prior gameplay plus independent account ownership, club naming, concurrent purchases, action ownership, mirrored head-to-head scores, stale/repeated ready requests, durable reload, deadline recovery, a full shared season, synchronized promotion, and named-club UI initialization.
 
 Existing online worlds connect to the global market on their next load without changing owned players, money, standings, or readiness. Catalog player IDs occupy a separate namespace from existing recruits. Global sold-player records prevent purchased players from reappearing, including after a restart.
 
@@ -91,8 +91,19 @@ The online game retains free/manual match readiness for everyone. The Auto-ready
 
 Touchline calls its same-origin `/api/feature-access/auto-ready` endpoint for UI state and rechecks permission **on the server** when a manager enables/updates a timer. The server forwards the caller's platform session cookie to the central User Management Worker over a Cloudflare `AUTH_SERVICE` service binding, and rejects unauthorized changes with HTTP 403. Missing/failed entitlement verification fails closed (503), but ordinary league play remains available.
 
-The account authentication cookie must be valid on the canonical `soccermanager.shauryaswebsites.com` domain. The manager key continues to authorize the particular club; platform login controls only entitlement to the premium feature.
+The account authentication cookie must be valid on the canonical `soccermanager.shauryaswebsites.com` domain. The same shared login authorizes club ownership and controls entitlement to the premium feature.
 
 Deploy User Management with migration `0004_feature_access.sql` first, then deploy Touchline with its new service binding.
 
 Existing Auto-ready alarms created before the gate (or before an account's access is revoked) are not cancelled retroactively by the feature policy. They can still be stopped using Stop Auto-ready. Future work should associate timer ownership with verified platform identities and recheck revocations when alarms execute.
+
+
+## Clubs saved to login accounts
+
+The existing `AUTH_SERVICE` binding verifies `/api/me` before every shared-club request. The public Worker overwrites internal identity headers and forwards only the verified permanent account ID. Usernames and email addresses are used only for the explicitly requested initial migration; subsequent play always uses the permanent ID. No additional login implementation, auth database or secrets are introduced.
+
+`GET /api/account/clubs` returns only the signed-in account’s clubs. The account index uses separate actors in the existing LeagueWorld namespace; no Durable Object migrations or resets are required. Successful creation, opening, renaming and deletion update the index. Retrying club creation returns the account’s existing club rather than allocating a duplicate. Logging out or changing accounts discards the loaded game.
+
+Existing unassigned clubs can be linked once via `POST /api/worlds/CODE/claim` with the old manager key and a verified login. Successful linking removes the key hash; the key can no longer control or claim the club. A saved legacy profile is linked automatically after login when permitted. Errors retain that local legacy profile.
+
+The owner-requested mapping in `src/account-clubs.js` is scoped to SNS123: thegoodShaurya → Lanesra Club, Ships → Die Club, nakulshah@gmail.com → SuperNS. Exact club names are used (Lanesra is a separate club). These migrations run on the owner’s first account-list/open request; a receipt prevents repetition after renames or deletion. No team is recreated: manager ID, squad, cash, league record, bids, offers and timers stay in place. Missing, ambiguous or already-owned targets are never reassigned to a different account. Reserved legacy clubs cannot be claimed by another login using an old key.

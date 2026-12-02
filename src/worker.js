@@ -1,3 +1,4 @@
+import {assignedClubs,assignmentFor,clubDescriptor,migrateAssignedClub,isReservedClub,pendingAssignment,reservedName} from './account-clubs.js';
 import {createGame} from './engine.js';
 export {TransferMarket} from './market.js';
 import {fail,cleanClubName,nameKey,newWorld,memberDivision,project,storeCareer,newIds,refreshMarkets,snapshot as baseSnapshot,advanceRound,actions,marketCall} from './world.js';
@@ -6,7 +7,6 @@ import {removeManagedClub,applyRequestedCleanup} from './club-deletion.js';
 function snapshot(world,manager){const result=baseSnapshot(world,manager);result.world.directOffers=offersFor(world,manager);return result;}
 const DAY=86400000;
 const reply=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
-const token=()=>[...crypto.getRandomValues(new Uint8Array(32))].map(n=>n.toString(16).padStart(2,'0')).join('');
 async function readBody(request){const reader=request.body?.getReader();if(!reader)throw fail(400,'Request body required.');let text='',bytes=0;const decoder=new TextDecoder();while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>2048){await reader.cancel();throw fail(413,'Request too large.');}text+=decoder.decode(value,{stream:true});}text+=decoder.decode();let body;try{body=JSON.parse(text);}catch{throw fail(400,'Invalid request.');}if(!body||typeof body!=='object'||Array.isArray(body))throw fail(400,'Invalid request.');return body;}
 async function digest(value){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))].map(n=>n.toString(16).padStart(2,'0')).join('');}
 export class LeagueWorld{
@@ -73,9 +73,34 @@ export class LeagueWorld{
  else if(event.type==='award'){if(!hold||hold.bidId!==event.bidId||hold.amount!==event.amount||career.squad.length>=25)return reply({applied:false});if(!career.squad.some(p=>p.id===event.playerId))career.squad.push(event.player);delete career.auctionHolds[event.playerId];career.ledger.unshift({round:world.round+1,label:'Auction won · '+event.player.name+' · £'+event.amount.toLocaleString('en-GB'),amount:0});career.news.unshift({season:world.season,week:world.round+1,text:'Auction won: '+event.player.name+' joins your club for £'+event.amount.toLocaleString('en-GB')+'. The bid funds were already held.'});}
  else return reply({applied:false});career.news=career.news.slice(0,30);career.ledger=career.ledger.slice(0,90);world.marketEvents[event.id]=true;world.revision++;await this.persist();return reply({applied:true});}
  async handle(request){const url=new URL(request.url);if(url.pathname==='/internal/market'&&request.method==='POST'){let event;try{event=await request.json();}catch{throw fail(400,'Invalid market event.');}return this.marketEvent(event);}
- const match=url.pathname.match(/^\/api\/worlds\/([A-Z0-9-]{4,20})\/(join|state|action|bid|auto-ready|club|offer)$/);if(!match)throw fail(404,'Endpoint not found.');const [,code,endpoint]=match;if(this.world&&this.world.code!==code)throw fail(400,'Wrong world.');if(request.method==='POST'){const origin=request.headers.get('Origin');if(origin&&origin!==url.origin)throw fail(403,'Use the game page to make changes.');if(Number(request.headers.get('Content-Length')||0)>2048)throw fail(413,'Request too large.');}
- if(endpoint==='join'&&request.method==='POST'){const body=await readBody(request),name=cleanClubName(body.clubName);if(!this.world){this.world=newWorld(code);await refreshMarkets(this.world,this.env);}const world=this.world;if(Object.values(world.leagues).flat().some(c=>nameKey(c.name)===nameKey(name)))throw fail(409,'That club name is already used in this world.');const club=world.leagues[3].find(c=>!world.managers.some(m=>m.clubId===c.id));if(!club)throw fail(409,'League 3 has no free clubs. Use another world code or wait for a new season.');const key=token(),manager={id:crypto.randomUUID(),clubId:club.id,tokenHash:await digest(key),ready:false};club.name=name;world.managers.push(manager);const game=createGame({seedNames:world.usedNames});newIds(world,game.state.squad);game.autoPick();game.state.auctionHolds={};game.state.news=[{season:world.season,week:world.round+1,text:'Welcome to '+name+' in shared world '+code+'. Transfer auctions are global across all worlds. '+(world.round?'You take over the club’s existing league record.':'All clubs begin in League 3.')}];storeCareer(world,manager,game);await refreshMarkets(world,this.env);world.revision++;await this.persist();return reply({...snapshot(world,manager),managerKey:key},201);}
- if(!this.world)throw fail(404,'That world has not been created.');const raw=request.headers.get('Authorization')?.replace(/^Bearer /,'')||'';if(!/^[a-f0-9]{64}$/.test(raw))throw fail(401,'Enter your manager key.');const hash=await digest(raw),manager=this.world.managers.find(m=>m.tokenHash===hash);if(!manager)throw fail(401,'This key does not belong to this world.');const world=this.world;
+ // Internal account index uses the existing namespace but a separate actor per account.
+ if(url.pathname==='/internal/account-clubs'){
+  if(request.method==='GET')return reply({clubs:await this.ctx.storage.get('accountClubs')||[]});
+  const body=await readBody(request),clubs=await this.ctx.storage.get('accountClubs')||[];
+  const next=clubs.filter(c=>c.code!==body.code);if(!body.deleted)next.push(body.club);
+  await this.ctx.storage.transaction(tx=>tx.put('accountClubs',next));return reply({saved:true});
+ }
+ const accountId=request.headers.get('X-Touchline-Account');if(!accountId)throw fail(401,'Log in to manage a club.');
+ const user={id:accountId,avatarName:decodeURIComponent(request.headers.get('X-Touchline-Avatar')||''),email:decodeURIComponent(request.headers.get('X-Touchline-Email')||'')};
+ if(url.pathname==='/internal/account-club'){
+  if(this.world&&migrateAssignedClub(this.world,user)){this.world.revision++;await this.persist();}
+  const manager=this.world?.managers.find(m=>m.accountId===accountId);
+  return reply({club:manager?clubDescriptor(this.world,manager):null});
+ }
+ const match=url.pathname.match(/^\/api\/worlds\/([A-Z0-9-]{4,20})\/(join|claim|state|action|bid|auto-ready|club|offer)$/);if(!match)throw fail(404,'Endpoint not found.');const [,code,endpoint]=match;if(this.world&&this.world.code!==code)throw fail(400,'Wrong world.');if(request.method==='POST'){const origin=request.headers.get('Origin');if(origin&&origin!==url.origin)throw fail(403,'Use the game page to make changes.');if(Number(request.headers.get('Content-Length')||0)>2048)throw fail(413,'Request too large.');}
+ if(this.world&&migrateAssignedClub(this.world,user)){this.world.revision++;await this.persist();}
+ if(endpoint==='join'&&request.method==='POST'){const body=await readBody(request),name=cleanClubName(body.clubName);if(!this.world){this.world=newWorld(code);await refreshMarkets(this.world,this.env);}const world=this.world;const existing=world.managers.find(m=>m.accountId===accountId);if(existing)return reply(snapshot(world,existing));if(pendingAssignment(world,user))throw fail(409,'Your assigned club is not available yet. Contact the site owner before creating another club.');if(reservedName(world,name))throw fail(403,'This club name is reserved for its existing manager.');if(Object.values(world.leagues).flat().some(c=>nameKey(c.name)===nameKey(name)))throw fail(409,'That club name is already used in this world.');const club=world.leagues[3].find(c=>!world.managers.some(m=>m.clubId===c.id));if(!club)throw fail(409,'League 3 has no free clubs. Use another world code or wait for a new season.');const manager={id:crypto.randomUUID(),clubId:club.id,accountId,ready:false};club.name=name;world.managers.push(manager);const game=createGame({seedNames:world.usedNames});newIds(world,game.state.squad);game.autoPick();game.state.auctionHolds={};game.state.news=[{season:world.season,week:world.round+1,text:'Welcome to '+name+' in shared world '+code+'. Transfer auctions are global across all worlds. '+(world.round?'You take over the club’s existing league record.':'All clubs begin in League 3.')}];storeCareer(world,manager,game);await refreshMarkets(world,this.env);world.revision++;await this.persist();return reply(snapshot(world,manager),201);}
+ if(!this.world)throw fail(404,'That world has not been created.');if(endpoint==='claim'&&request.method==='POST'){
+  const body=await readBody(request),key=body.managerKey;
+  if(typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key))throw fail(400,'Enter the existing manager key to link this club once.');
+  const hash=await digest(key),existing=this.world.managers.find(m=>m.tokenHash===hash);
+  if(!existing)throw fail(401,'This key does not belong to an unlinked club in this world.');
+  if(existing.accountId&&existing.accountId!==accountId)throw fail(403,'This club belongs to another account.');
+  if(isReservedClub(this.world,existing))throw fail(403,'This club is reserved for its assigned login account.');
+  if(this.world.managers.some(m=>m.accountId===accountId&&m.id!==existing.id))throw fail(409,'You already manage a club in this world.');
+  existing.accountId=accountId;delete existing.tokenHash;this.world.revision++;await this.persist();return reply(snapshot(this.world,existing));
+ }
+ const manager=this.world.managers.find(m=>m.accountId===accountId);if(!manager)throw fail(403,'This login does not manage a club in this world.');const world=this.world;
  if(expireOffers(world,this.now())){world.revision++;await this.persist();}
  if(endpoint==='club'&&request.method==='GET')return reply(squadView(world,Number(url.searchParams.get('clubId'))));
  const body=['action','bid','auto-ready','offer'].includes(endpoint)&&request.method==='POST'?await readBody(request):null;
@@ -119,17 +144,71 @@ async function autoReadyPermission(request,env){
   return typeof decision.allowed==='boolean'?decision.allowed:null;
  }catch{return null;}
 }
-export default{async fetch(request,env){const url=new URL(request.url);if(url.pathname==='/api/health')return reply({online:!!env.LEAGUE_WORLDS,auctions:!!env.TRANSFER_MARKET});if(url.pathname==='/api/feature-access/auto-ready'&&request.method==='GET'){
- const allowed=await autoReadyPermission(request,env);
- return reply({allowed:allowed===true},allowed===null?503:200);
-}if(url.pathname.startsWith('/api/')){
- const isTimerEndpoint=/^\/api\/worlds\/[A-Z0-9-]{4,20}\/(auto-ready|action)$/.test(url.pathname);
- if(request.method==='POST'&&isTimerEndpoint){
-   let data;try{data=await request.clone().json();}catch{return reply({error:'Invalid request.'},400);}
-   const enabling=data?.args?.enabled===true&&(url.pathname.endsWith('/auto-ready')||data?.action==='autoReady');
-   if(enabling){
-     const allowed=await autoReadyPermission(request,env);
-     if(allowed!==true)return reply({error:allowed===false?'Upgrade to Premium':'Unable to verify Premium access. Try again.'},allowed===false?403:503);
+// The shared login service is the only authority for account identity.
+async function loggedInUser(request,env){
+ if(!env.AUTH_SERVICE)throw fail(503,'Login is temporarily unavailable. Try again.');
+ let response;try{response=await env.AUTH_SERVICE.fetch(new Request('https://auth.shauryaswebsites.com/api/me',{headers:{Cookie:request.headers.get('Cookie')||''},signal:AbortSignal.timeout(10000)}));}catch{throw fail(503,'Login could not be verified. Try again.');}
+ if(!response.ok)throw fail(503,'Login could not be verified. Try again.');
+ let user;try{user=await response.json();}catch{throw fail(503,'Login could not be verified. Try again.');}
+ if(!user)throw fail(401,'Log in to create or manage a club.');
+ if(typeof user.id!=='string'||!user.id||user.id.length>200)throw fail(503,'Login could not be verified. Try again.');
+ return user;
+}
+function trustedHeaders(request,user){
+ const headers=new Headers(request.headers);headers.delete('Authorization');
+ for(const name of [...headers.keys()])if(name.toLowerCase().startsWith('x-touchline-')||name.toLowerCase().startsWith('x-shaurya-'))headers.delete(name);
+ headers.set('X-Touchline-Account',user.id);headers.set('X-Touchline-Avatar',encodeURIComponent(user.avatarName||''));headers.set('X-Touchline-Email',encodeURIComponent(user.email||''));return headers;
+}
+export default{async fetch(request,env){
+ const url=new URL(request.url);
+ if(url.pathname==='/api/health')return reply({online:!!env.LEAGUE_WORLDS,auctions:!!env.TRANSFER_MARKET,accountClubs:true});
+ if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(request);
+ try{
+  if(!['GET','POST'].includes(request.method))throw fail(405,'Method not allowed.');
+  if(request.method==='POST'){
+   const origin=request.headers.get('Origin');if(origin&&origin!==url.origin)throw fail(403,'Use the game page to make changes.');
+   if(request.headers.get('Sec-Fetch-Site')==='cross-site')throw fail(403,'Use the game page to make changes.');
+   if(!(request.headers.get('Content-Type')||'').toLowerCase().startsWith('application/json'))throw fail(415,'JSON required.');
+   if(Number(request.headers.get('Content-Length')||0)>2048)throw fail(413,'Request too large.');
+  }
+  if(url.pathname==='/api/feature-access/auto-ready'&&request.method==='GET'){
+   const allowed=await autoReadyPermission(request,env);return reply({allowed:allowed===true},allowed===null?503:200);
+  }
+  const listing=url.pathname==='/api/account/clubs';
+  const match=url.pathname.match(/^\/api\/worlds\/([A-Z0-9-]{4,20})\/(join|claim|state|action|bid|auto-ready|club|offer)$/);
+  if(!listing&&!match)throw fail(404,'Endpoint not found.');
+  if(listing&&request.method!=='GET')throw fail(405,'Method not allowed.');
+  if(!env.LEAGUE_WORLDS)throw fail(503,'Shared leagues are not configured.');
+  const user=await loggedInUser(request,env),headers=trustedHeaders(request,user);
+  const index=env.LEAGUE_WORLDS.get(env.LEAGUE_WORLDS.idFromName('account:'+await digest(user.id)));
+  const remember=async(code,club,deleted=false)=>{
+   const saved=await index.fetch(new Request('https://league.internal/internal/account-clubs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,club,deleted})}));
+   if(!saved.ok)throw fail(503,'Your club is saved, but the account list could not update. Open the same world again to reconnect.');
+  };
+  if(listing){
+   for(const code of [...new Set(assignedClubs.filter(a=>assignmentFor(user,a.world)===a).map(a=>a.world))]){
+    const response=await env.LEAGUE_WORLDS.get(env.LEAGUE_WORLDS.idFromName(code)).fetch(new Request('https://league.internal/internal/account-club',{headers}));
+    const data=await response.json();if(!response.ok)throw fail(response.status,data.error);if(data.club)await remember(code,data.club);
    }
- }
-const match=url.pathname.match(/^\/api\/worlds\/([^/]+)\//),code=match?.[1];if(!/^[A-Z0-9-]{4,20}$/.test(code||''))return reply({error:'Invalid world code.'},400);if(!env.LEAGUE_WORLDS)return reply({error:'Shared leagues are not configured.'},503);return env.LEAGUE_WORLDS.get(env.LEAGUE_WORLDS.idFromName(code)).fetch(request);}return env.ASSETS.fetch(request);}};
+   const savedResponse=await index.fetch(new Request('https://league.internal/internal/account-clubs'));
+   if(!savedResponse.ok)throw fail(503,'Your saved clubs could not be loaded. Try again.');
+   const saved=await savedResponse.json(),clubs=[];
+   for(const entry of saved.clubs){
+    const response=await env.LEAGUE_WORLDS.get(env.LEAGUE_WORLDS.idFromName(entry.code)).fetch(new Request('https://league.internal/internal/account-club',{headers}));
+    const data=await response.json();if(!response.ok)throw fail(response.status,data.error);
+    if(data.club)clubs.push(data.club);else await remember(entry.code,null,true);
+   }
+   return reply({clubs});
+  }
+  const code=match[1],endpoint=match[2];
+  if(request.method==='POST'&&['auto-ready','action'].includes(endpoint)){
+   const data=await readBody(request.clone());
+   if(data?.args?.enabled===true&&(endpoint==='auto-ready'||data.action==='autoReady')){
+    const allowed=await autoReadyPermission(request,env);if(allowed!==true)throw fail(allowed===false?403:503,allowed===false?'Upgrade to Premium':'Unable to verify Premium access. Try again.');
+   }
+  }
+  const response=await env.LEAGUE_WORLDS.get(env.LEAGUE_WORLDS.idFromName(code)).fetch(new Request(request,{headers}));
+  if(response.ok){const result=await response.clone().json();if(result.deleted)await remember(code,null,true);else if(result.world&&result.state)await remember(code,{code,clubId:result.state.worldClubId,name:result.state.clubs[0].name,division:result.state.division});}
+  return response;
+ }catch(error){return reply({error:error.status?error.message:'The club service is temporarily unavailable. Try again.'},error.status||503);}
+}};
