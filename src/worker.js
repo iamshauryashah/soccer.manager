@@ -1,3 +1,4 @@
+import { pageAccess } from './page-access.js';
 import {assignedClubs,assignmentFor,clubDescriptor,migrateAssignedClub,isReservedClub,pendingAssignment,reservedName} from './account-clubs.js';
 import {createGame} from './engine.js';
 export {TransferMarket} from './market.js';
@@ -161,6 +162,8 @@ function trustedHeaders(request,user){
 }
 export default{async fetch(request,env){
  const url=new URL(request.url);
+ const denied=await pageAccess(request,env);
+ if(denied)return denied;
  if(url.pathname==='/api/health')return reply({online:!!env.LEAGUE_WORLDS,auctions:!!env.TRANSFER_MARKET,accountClubs:true});
  if(!url.pathname.startsWith('/api/'))return env.ASSETS.fetch(request);
  try{
